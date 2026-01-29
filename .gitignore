@@ -1,0 +1,49 @@
+# Data inputs/outputs
+input/
+output/
+testinput/
+testoutput/
+old/
+private/
+
+# File types (report artifacts)
+*.pdf
+*.csv
+*.xlsx
+
+# Allow the published structure template
+!/DATEV Struktur/BWA Export Datei -leer -.csv
+!/DATEV Struktur/DATEV_BWA_Struktur_Vorlage.csv
+
+# Python caches/venv
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+.python-version
+*.egg-info/
+build/
+dist/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+htmlcov/
+.coverage
+coverage.xml
+
+# Editor/OS files
+.vscode/
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+
+# Misc
+*.log
+*.tmp
+.env
+.env.*
+.ipynb_checkpoints/
