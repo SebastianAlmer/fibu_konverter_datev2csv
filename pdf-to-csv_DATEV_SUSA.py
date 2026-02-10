@@ -8,7 +8,8 @@ Usage:
 
 Defaults:
 - Ohne --pdf wird die erste PDF in ./input genommen.
-- Wenn --start-page/--end-page fehlen, wird nach Seiten mit "Summen und Salden" gesucht.
+- Wenn --start-page/--end-page fehlen, wird der laengste zusammenhaengende
+  Bereich mit "Summen und Salden" im Seitenkopf gesucht.
 - CSV nutzt Semikolon, Zahlen sind signiert (Soll=+, Haben=-).
 - Standardmaessig wird zusaetzlich eine .xlsx geschrieben (mit --no-excel deaktivierbar).
 - Ohne Parameter laeuft ein Batch von input nach output.
@@ -35,6 +36,12 @@ COLUMN_BOUNDS = [
 ]
 HEADER_FILL = "D9D9D9"
 SUSA_HEADER_RE = re.compile(r"summen\s*(?:-\s*)?und\s*salden", re.IGNORECASE)
+KONTO_LINE_RE = re.compile(r"^\s*\d{1,6}(?:\s*\d{2})?(?=\s+\S|$)")
+KONTO_LABEL_RE = re.compile(
+    r"^\s*(?P<konto>\d{1,6}(?:\s*\d{2})?)(?:\s+(?P<label>.+))?\s*$"
+)
+HEADER_SCAN_LINES = 8
+HEADER_SCAN_MAX_TOP = 180
 
 
 def collect_lines(page, bucket=1):
@@ -82,19 +89,120 @@ def safe_print(message: str):
         print(safe_message)
 
 
+def _header_text(page, fallback_text: str) -> str:
+    top = min(getattr(page, "height", HEADER_SCAN_MAX_TOP), HEADER_SCAN_MAX_TOP)
+    if top > 0 and hasattr(page, "within_bbox"):
+        try:
+            cropped = page.within_bbox((0, 0, getattr(page, "width", 0), top))
+            extracted = cropped.extract_text() or ""
+            if extracted.strip():
+                return extracted
+        except Exception:
+            pass
+    return "\n".join(fallback_text.splitlines()[:HEADER_SCAN_LINES])
+
+
+def _has_susa_header(page, page_text: str) -> bool:
+    header_text = _header_text(page, page_text)
+    return bool(SUSA_HEADER_RE.search(header_text))
+
+
+def _konto_line_count(page_text: str) -> int:
+    return sum(1 for line in page_text.splitlines() if KONTO_LINE_RE.match(line))
+
+
+def _normalize_konto(raw_konto: str) -> str:
+    compact = re.sub(r"\s+", "", raw_konto or "")
+    if not compact:
+        return ""
+    # Legacy DATEV format: 4-digit konto + 2-digit unterkonto (e.g. 1000 00).
+    if len(compact) == 6:
+        return f"{compact[:4]} {compact[4:]}"
+    return compact
+
+
+def _split_konto_and_label(konto_text: str, beschriftung_text: str):
+    left = (konto_text or "").strip()
+    right = (beschriftung_text or "").strip()
+    merged = " ".join(part for part in (left, right) if part).strip()
+
+    for candidate in (merged, left):
+        if not candidate:
+            continue
+        match = KONTO_LABEL_RE.match(candidate)
+        if not match:
+            continue
+        konto = _normalize_konto(match.group("konto"))
+        label = (match.group("label") or "").strip()
+        if candidate == left and right:
+            label = f"{label} {right}".strip() if label else right
+        return konto, label
+
+    return None, None
+
+
+def _pick_longest_run(candidates: list[int], konto_counts: dict[int, int]):
+    if not candidates:
+        return None, None
+
+    best_start = best_end = None
+    best_length = -1
+    best_score = -1
+
+    run_start = candidates[0]
+    run_end = candidates[0]
+    run_score = konto_counts.get(candidates[0], 0)
+
+    def finalize(start: int, end: int, score: int):
+        nonlocal best_start, best_end, best_length, best_score
+        length = end - start + 1
+        if (
+            length > best_length
+            or (length == best_length and score > best_score)
+            or (
+                length == best_length
+                and score == best_score
+                and best_start is not None
+                and start < best_start
+            )
+        ):
+            best_start = start
+            best_end = end
+            best_length = length
+            best_score = score
+
+    for page_no in candidates[1:]:
+        if page_no == run_end + 1:
+            run_end = page_no
+            run_score += konto_counts.get(page_no, 0)
+            continue
+        finalize(run_start, run_end, run_score)
+        run_start = run_end = page_no
+        run_score = konto_counts.get(page_no, 0)
+
+    finalize(run_start, run_end, run_score)
+    return best_start, best_end
+
+
 def find_susa_page_range(pdf):
-    matches = []
+    header_matches = []
+    header_with_accounts = []
+    konto_counts = {}
+
     for index, page in enumerate(pdf.pages, start=1):
         page_text = page.extract_text() or ""
-        if SUSA_HEADER_RE.search(page_text):
-            matches.append(index)
-    if not matches:
-        return None, None
-    return matches[0], matches[-1]
+        konto_count = _konto_line_count(page_text)
+        konto_counts[index] = konto_count
+        if _has_susa_header(page, page_text):
+            header_matches.append(index)
+            if konto_count > 0:
+                header_with_accounts.append(index)
+
+    candidates = header_with_accounts or header_matches
+    return _pick_longest_run(candidates, konto_counts)
 
 
 def parse_pdf(pdf_path: Path, start_page: int | None = None, end_page: int | None = None):
-    konto_re = re.compile(r"^\d{3,4}\s*\d{2}$")
     rows = []
     with pdfplumber.open(pdf_path) as pdf:
         total_pages = len(pdf.pages)
@@ -121,13 +229,15 @@ def parse_pdf(pdf_path: Path, start_page: int | None = None, end_page: int | Non
         for page in pdf.pages[start_idx:end_idx]:
             for _, line_chars in collect_lines(page):
                 cols = slice_columns(line_chars)
-                konto = cols["Konto"].strip()
-                if not konto_re.match(konto):
+                konto, beschriftung = _split_konto_and_label(
+                    cols["Konto"], cols["Beschriftung"]
+                )
+                if not konto:
                     continue
                 rows.append(
                     {
                         "Konto": konto,
-                        "Beschriftung": cols["Beschriftung"],
+                        "Beschriftung": beschriftung,
                         "EB-Wert": parse_amount(cols["EB-Wert"], signed=True),
                         "Monat Soll": parse_amount(cols["Monat Soll"]),
                         "Monat Haben": parse_amount(cols["Monat Haben"]),

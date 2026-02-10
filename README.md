@@ -41,7 +41,8 @@ python pdf-to-csv_DATEV_Entwicklungsuebersicht.py --batch --input-dir input --ou
 
 - Extrahiert die DATEV "Summen und Saldenliste".
 - Wenn `--start-page`/`--end-page` fehlen, wird nach Seiten mit
-  "Summen und Salden" gesucht und der erste/letzte Treffer als Bereich verwendet.
+  "Summen und Salden" im Seitenkopf gesucht und der laengste zusammenhaengende
+  Trefferbereich verwendet.
 - Schreibt standardmaessig CSV und XLSX (mit `--no-excel` deaktivierbar).
 - Batch-Modus ueberspringt vorhandene Dateien und gibt INFO aus.
 
@@ -104,7 +105,8 @@ python pdf-to-csv_DATEV_Entwicklungsuebersicht.py --batch --input-dir input --ou
 
 - Extracts the DATEV "Summen und Saldenliste".
 - If `--start-page`/`--end-page` are omitted, it searches for pages titled
-  "Summen und Salden" and uses the first/last match as the range.
+  "Summen und Salden" in the page header and uses the longest contiguous
+  matching range.
 - Writes CSV and formatted XLSX by default (use `--no-excel` to disable XLSX).
 - Batch mode skips files that already exist and prints INFO.
 
